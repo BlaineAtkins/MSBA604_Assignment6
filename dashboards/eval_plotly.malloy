@@ -1,0 +1,18 @@
+##! experimental.givens
+// Same query and menus in all three eval_* dashboards; only the drawing layer differs.
+import "../working_file.malloy"
+
+#" Average travel speed of all vehicles (A) vs. only significant speeders, more than 5 mph over the limit (B), by posted speed limit group (30 = limits of 30 to 39), with sample sizes.
+# artifact { title="Plotly: Speeders go 18-27 mph faster" }
+query: speed_a_vs_b is crashes -> speed_vs_significant_speeding_by_limit + {
+  where:
+    STATENAME ~ $STATE,
+    VPICMAKENAME ~ $MAKES,
+    weekday_name ~ $DAY_NAMES,
+    num_occupants ~ $OCC_RANGE,
+    date_time ~ $DATE_RANGE
+  aggregate:
+    n_vehicles is known_speed_count
+    n_speeders is speeding_over_5
+    gap_mph is avg_crash_speed_of_significant_speeding - avg_speed
+}

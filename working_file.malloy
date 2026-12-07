@@ -175,13 +175,16 @@ source: crashes is crashes_table include {
 
     // Avg crash speed overall vs. significant speeders, grouped into 10-mph posted-limit buckets
     #" Average travel speed overall vs. for vehicles more than 5 mph over the limit, by posted limit in 10-mph groups (30 means limits of 30 to 39).
-    # bar_chart { y=['avg_speed','avg_crash_speed_of_significant_speeding'] }
+    # label="A vs. B: Avg Speed of All Vehicles vs. Significant Speeders, by Posted Limit"
+    # bar_chart { y=['avg_speed_a_all','avg_speed_b_significant'] }
     view: speed_vs_significant_speeding_by_limit is {
         where: VSPD_LIM < 97
         group_by: speed_limit_group is floor(VSPD_LIM / 10) * 10
         aggregate:
-            avg_speed
-            avg_crash_speed_of_significant_speeding
+            # label="A: All vehicles (mph)"
+            avg_speed_a_all is avg_speed
+            # label="B: Significant speeders, >5 mph over limit (mph)"
+            avg_speed_b_significant is avg_crash_speed_of_significant_speeding
         order_by: speed_limit_group
     }
 

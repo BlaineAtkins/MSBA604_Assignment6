@@ -1,0 +1,355 @@
+Assignment: A Better Model, a Public Dashboard, and Real Feedback
+Slides: Model, publish, test · Designing dashboards that drive decisions (companion reading: Chapter 24)
+Due: Tuesday, December 8, before class
+Submit: links to your GitHub repository and your live dashboard, your two .malloy files (before and after), and your Decision Brief & Reflection
+This assignment continues last week's dashboard. You'll do five things:
+
+Compare two analytical models and define the metrics. Pick a predictive or prescriptive question your dataset can answer, compare at least two models or decision rules (e.g., a baseline vs. an improved model), and rebuild your .malloy semantic model so it spells out every performance metric and business definition—so the AI (and anyone else) uses your definitions instead of making one up.
+Publish it. Install the GitHub CLI, and have your AI assistant put the project on GitHub and turn on GitHub Pages.
+Design for decisions and try three visualization layers. Apply the five-step dashboard design framework from Chapter 24, build one key view three ways (Vega-Lite, React and Plotly), and make the mouse-over (tooltip) say something useful.
+Test it with people. Show two versions to two people who care about this data, give them a decision task, ask which version is better and why, and improve it.
+Write an Executive Decision Brief & Reflection. Interpret your model outputs and translate them into a strategic business recommendation supported by quantitative evidence from your dashboard.
+💡 Two kinds of "models" in this assignment. * Your semantic model (.malloy file) defines your business and performance metrics once, with access modifiers and #(agent) rules, so the AI and every chart agree on the math. * Your analytical model is a predictive or prescriptive forecast, risk score, or decision rule applied to your data—compared against a baseline or rival model—that your dashboard evaluates using proper performance metrics.
+
+Step 1: Save your "before" model
+Before you change anything, copy your model as it is right now:
+
+cp my_model.malloy model_before.malloy
+(Use your file's name. On Windows PowerShell: Copy-Item my_model.malloy model_before.malloy.) Don't edit model_before.malloy again. You'll turn it in next to your improved model so I can see what changed.
+
+Step 2: Define your analytical models and make the semantic model the authority
+When you ask an AI "what's the cancellation rate?" or "how accurate is this model?" and your semantic model has no measure for it, the AI invents a definition. It might divide by all flights, or only by flights that departed. It might report raw accuracy when precision and recall are what matter. A good semantic model removes the guessing: every metric people will ask for is already defined, named and explained.
+
+2a. Pick your analytical model track (works with any dataset)
+Before writing measures, finish this decision sentence:
+
+"This dashboard helps [who] decide [what] by comparing [Model A / Baseline] vs. [Model B] using [which performance metrics]."
+
+Choose the track that best fits your dataset and compare at least two models or decision rules:
+
+Track	Type	Fits datasets with…	Example Model A vs. Model B	Relevant performance metrics (define in Malloy)
+A. Forecasting / Estimation	Predictive	A numeric outcome (sales, prices, delays, demand, wait times)	Baseline (overall average or last period) vs. Model B (segment average, moving average, or regression)	MAE, RMSE, MAPE, bias (mean error), % within tolerance, R²
+B. Risk Scoring / Classification	Predictive	A yes/no outcome or event (late flight, churn, return, default, repeat violation)	Baseline (simple rule or threshold) vs. Model B (multi-factor score, logistic regression, or tuned threshold via a given)	Precision, Recall, F1, False Positive / False Negative Rate, Lift over base rate, Cost-weighted error
+C. Decision Rule / Allocation	Prescriptive	Limited resources, targeting, pricing, staffing, or prioritization	Status Quo (uniform or current rule) vs. Proposed Policy (data-driven targeting rule or allocation controlled by a given)	Net benefit / cost savings, ROI, Target capture rate (% of problem covered), Utilization, Service-level attainment
+💡 Keep the analytical model simple and transparent. You can build both models directly in Malloy/DuckDB (see the Rule A vs. Rule B precision/recall example in Chapter 24), or have your AI run a short Python script to add pred_a and pred_b columns to your Parquet file. Either way, compute all performance metrics as Malloy measures so the dashboard evaluates both models live across every filter slice.
+
+2b. Find the numbers people will ask about (including ≥ 3 model performance metrics)
+List 6 or more questions someone who cares about your data would ask—at least 3 must be model performance metrics comparing Model A vs. Model B. For each one, write down the exact calculation, including the edge cases:
+
+Question	Measure	Definition, including the catch
+How often are flights late?	pct_late	flights arriving 15+ min late ÷ all scheduled flights, cancelled included
+How late, on average?	avg_arr_delay	mean arrival delay in minutes, over flights that arrived; early flights count as negative
+How reliable is Alert Rule A?	rule_a_precision	flights flagged by Rule A (dep_delay >= 10) that actually arrived 15+ min late ÷ all flights flagged by Rule A
+How many late arrivals does Rule A catch?	rule_a_recall	flights flagged by Rule A that arrived 15+ min late ÷ all non-cancelled flights that arrived 15+ min late
+How does Rule B compare?	rule_b_precision, rule_b_recall	same definitions for dep_delay >= 25
+Now make every one of them a measure in your model. If a measure needs a rule (a threshold, a denominator, what to leave out), put the rule in the measure, not in your head.
+
+2c. Hide the raw columns with access modifiers
+Raw columns are easy to misuse: codes, flags, columns you replaced with a cleaned-up version. Access modifiers take them off the menu for anyone using the model, while your own definitions can still use them:
+
+##! experimental.access_modifiers
+##" U.S. domestic flights, 2000–2005 (FAA sample): delays, cancellations, and departure-alert evaluation.
+
+source: flights_table is duckdb.table('docs/flights.parquet')
+
+#" One row per scheduled flight: on-time performance and late-arrival alert rules by airline, route, hour and year.
+#(agent) "Late" always means arrived 15+ minutes after schedule (the U.S. DOT definition). Use pct_late; never compute your own.
+#(agent) Cancelled flights have no arrival delay, but pct_late keeps them in the denominator. Alert precision/recall exclude cancelled flights.
+source: flights is flights_table include {
+  public: *
+  internal: arr_delay, dep_delay, cancelled, diverted, id2
+} extend {
+  #" Late = arrived 15 or more minutes after schedule.
+  public dimension: is_late is arr_delay > 15
+  #" True when the flight was cancelled.
+  public dimension: is_cancelled is cancelled = 'Y'
+
+  #" Number of flights, including cancelled ones.
+  public measure: flight_count is count()
+  #" Average arrival delay in minutes, over flights that arrived (negative = early).
+  public measure: avg_arr_delay is arr_delay.avg()
+  #" Flights that arrived 15+ minutes late.
+  public measure: late_flight_count is count() { where: is_late }
+  #" Share of ALL scheduled flights (cancelled included) that arrived 15+ minutes late.
+  # percent
+  public measure: pct_late is late_flight_count / flight_count
+  #" Precision of Rule A (flag dep_delay >= 10): share of flagged non-cancelled flights that arrived 15+ min late.
+  # percent
+  public measure: rule_a_precision is count() { where: not is_cancelled and dep_delay >= 10 and is_late }
+                                    / count() { where: not is_cancelled and dep_delay >= 10 }
+  #" Recall of Rule A (flag dep_delay >= 10): share of actual late arrivals caught by Rule A.
+  # percent
+  public measure: rule_a_recall is count() { where: not is_cancelled and dep_delay >= 10 and is_late }
+                                 / count() { where: not is_cancelled and is_late }
+}
+Now a query that tries to use a hidden column fails with a clear message:
+
+run: flights -> { group_by: cancelled; aggregate: flight_count }
+'cancelled' is internal
+Keyword	Who can use the field
+public	anyone: queries, dashboards and AI assistants (the default)
+internal	the source itself, and sources that extend it, but not queries
+private	only the source that defines it
+Access modifiers are still an experimental Malloy feature, which is why the file starts with ##! experimental.access_modifiers.
+
+2d. Write the definitions down where the AI reads them
+malloyyo shows an AI your model in two steps: first a list of sources, then the details of the one it picks. Put each kind of documentation where it's read:
+
+You write	Where it goes	What to put in it
+##"	top of index.malloy	one or two sentences: what this dataset is
+#" above a source	the source	one sentence: which questions it answers
+#(agent) above a source	the source	the rules: the grain (what one row is), which measure to prefer, what a code means
+#" above a field	each dimension, measure and view	one line, saying how it's defined
+Write each one for a smart reader who has never seen your data. "Late flights" isn't a definition. "Flights that arrived 15+ minutes after schedule" is.
+
+2e. Test it: does the AI use your definitions?
+In your project folder, start your AI assistant and ask three questions in plain English that your measures answer, without naming the measures. For example: "Which airline is late most often?" or "Which alert rule has better precision?" Ask it to show the Malloy it ran. Did it use your measure, or write its own calculation? If it wrote its own, improve the name, the #" or the #(agent) text, and ask again. Keep notes; they go in your reflection.
+
+Run malloyyo lint after every change. It warns you when a source or the model has no description.
+
+Your improved model must have:
+
+##! experimental.access_modifiers, with an include { public: … internal: … } that hides the raw columns
+a ##" model description and a #" on every source
+at least two #(agent) lines stating rules the AI must follow
+at least 6 measures, including at least 3 model performance metrics comparing Model A vs. Model B, each with a #" that says exactly how it's calculated
+a #" on every public dimension and view
+Step 3: Install the GitHub CLI
+The GitHub CLI (gh) lets you, and your AI assistant, work with GitHub from the terminal: create repositories, push code and turn on GitHub Pages, without clicking through the website.
+
+You need Git first. Check with git --version. If it's missing, see Chapter 18a §5.
+Install gh:
+Mac: brew install gh (no Homebrew? Download the macOS installer from https://cli.github.com.)
+Windows (PowerShell): winget install --id GitHub.cli
+Close the terminal and open a new one. Then sign in:
+gh auth login
+Choose GitHub.com, then HTTPS, answer Yes to "Authenticate Git with your GitHub credentials", then Login with a web browser. Copy the one-time code it shows, press Enter, and paste the code into the page that opens. 4. Check it:
+
+gh auth status
+You should see ✓ Logged in to github.com account YOUR-USERNAME.
+
+🔒 gh auth login stores your sign-in safely on your computer. Never paste a password or token into a chat with an AI, a file, or a commit.
+
+Step 4: Have your AI assistant publish it
+You don't need to remember the Git commands. Ask your assistant:
+
+Put this project on GitHub as a public repository named [name], using the gh CLI. Add a .gitignore that leaves out node_modules/. Run malloyyo lint, then malloyyo dashboard bundle --out docs, commit everything with a clear message, and push. Then turn on GitHub Pages from the main branch, /docs folder, and tell me the site's URL. Explain each command before you run it.
+
+Read what it runs. You should see commands like these:
+
+gh repo create my-dashboard --public --source=. --remote=origin
+git add -A
+git commit -m "Dashboard with improved model"
+git push -u origin main
+gh api -X POST repos/YOUR-USERNAME/my-dashboard/pages -f 'source[branch]=main' -f 'source[path]=/docs'
+After a minute or two your dashboard is live at https://YOUR-USERNAME.github.io/my-dashboard/. Open it in a private (incognito) window to check it works for someone who isn't you.
+
+From now on, whenever you change something, ask the AI to "lint, bundle, commit and push". Each push updates the live site.
+
+🛠️ The page loads but the charts are empty? Open the browser's developer console (F12 → Console) and paste the red error into your AI assistant. The usual causes: the Parquet file isn't in docs/ (Option A), the data host doesn't allow cross-site requests (Option B), or the file was stored with Git LFS, which GitHub Pages can't serve.
+
+Step 5: Design your dashboard and compare three visualization layers
+Malloy's chart tags (# bar_chart, # line_chart) are quick, but sometimes you want a chart they can't draw, or more control over how it looks and behaves. malloyyo lets a dashboard have a custom component: a .jsx file with the same name as the dashboard's .malloy file. The .malloy file still owns the query and the filters; the .jsx file draws it.
+
+5a. Build your main Model Evaluation Dashboard using Chapter 24's framework
+Apply the five-step framework from Chapter 24 (DECIDE → STACK → MATCH → CLARIFY → VERIFY):
+
+Top row (KPI strip): Compare Model A vs. Model B on your primary performance metrics—always with a benchmark/delta and sample size n (never a naked number).
+Middle (1–2 primary visuals): Show where each model wins or struggles (e.g., error or precision/recall by segment, Actual vs. Predicted, or performance over time).
+Controls (givens): Keep 2–4 filters that match how the decision-maker thinks (such as segment, time range, or a decision threshold), with sensible defaults.
+Clarity: Action titles (takeaways, not "Metric by Category"), neutral gray + one accent color (or a clean semantic pair for Model A vs. B), sorted bars starting at zero, and rich tooltips.
+5b. Compare one key view across three visualization layers
+Take one key chart/view from your dashboard and build it three ways as three dashboard files, using the exact same query and menus each time so the only difference is the visualization layer:
+
+dashboards/
+  eval_vega.malloy     eval_vega.jsx      ← Vega-Lite
+  eval_react.malloy    eval_react.jsx     ← React (hand-built)
+  eval_plotly.malloy   eval_plotly.jsx    ← Plotly
+Each .malloy file holds the query. For example:
+
+##! experimental.givens
+import "../flights.malloy"
+
+#" % late by airline.
+# artifact { title="Late flights by airline" }
+query: late_by_airline is flights -> {
+  where: distance_band ~ $BANDS, dep_hour ~ $DEP_HOURS
+  group_by: airline is carriers.nickname
+  aggregate: flight_count, pct_late
+  # percent
+  aggregate: vs_average is pct_late - all(pct_late)
+  order_by: pct_late desc
+}
+Notice vs_average: how far each airline is above or below the average for all airlines. It's calculated in Malloy, so every chart layer can show it.
+
+Vega-Lite
+Vega-Lite describes a chart as a small JSON "spec": which column goes on which axis, and what kind of mark to draw. malloyyo includes it, so there's nothing to install. Use the <VegaChart> component:
+
+import React from "react";
+import { Controls, VegaChart } from "@malloyyo/dashboard";
+
+const spec = {
+  mark: { type: "bar" },
+  encoding: {
+    y: { field: "airline", type: "nominal", sort: "-x", title: null },
+    x: { field: "pct_late", type: "quantitative", title: "% of flights late", axis: { format: ".0%" } },
+    tooltip: [
+      { field: "airline", title: "Airline" },
+      { field: "pct_late", title: "Late", format: ".1%" },
+      { field: "vs_average", title: "vs. all airlines", format: "+.1%" },
+      { field: "flight_count", title: "Flights", format: "," },
+    ],
+  },
+};
+
+export default function Dashboard({ dashboard, givens }) {
+  return (
+    <div style={{ padding: 24 }}>
+      <h1>{dashboard.title}</h1>
+      <Controls />
+      <VegaChart spec={spec} query="late_by_airline" givens={givens} />
+    </div>
+  );
+}
+Every field must match a column name from your query exactly. Browse the Vega-Lite example gallery for ideas, and ask the AI to adapt one.
+
+React
+React is the JavaScript library the dashboard itself is built with. With React you can draw anything you can build out of HTML. The useQuery hook gives you the query's rows as plain JavaScript objects:
+
+import React, { useState } from "react";
+import { Controls, useQuery } from "@malloyyo/dashboard";
+
+export default function Dashboard({ dashboard, givens }) {
+  const { rows, loading } = useQuery({ query: "late_by_airline", givens });
+  const [hover, setHover] = useState(null);
+  if (loading) return <p>Loading…</p>;
+  const max = Math.max(...rows.map((r) => r.pct_late));
+  return (
+    <div style={{ padding: 24 }}>
+      <h1>{dashboard.title}</h1>
+      <Controls />
+      {rows.map((r) => (
+        <div key={r.airline} onMouseEnter={() => setHover(r)} onMouseLeave={() => setHover(null)}
+             style={{ display: "flex", alignItems: "center", gap: 8, margin: "4px 0" }}>
+          <span style={{ width: 120 }}>{r.airline}</span>
+          <div style={{ width: `${(r.pct_late / max) * 60}%`, height: 18, background: "var(--dash-accent)" }} />
+          <span>{(r.pct_late * 100).toFixed(1)}%</span>
+        </div>
+      ))}
+      <p>{hover ? `${hover.airline}: ${hover.flight_count.toLocaleString()} flights, ${(hover.vs_average * 100).toFixed(1)} points vs. all airlines`
+                : "Point at a bar for details."}</p>
+    </div>
+  );
+}
+This is the most work, but you control every pixel—especially great for KPI cards with delta badges and custom scorecards. Here the mouse-over doesn't pop up a box: it updates a sentence under the chart.
+
+Plotly
+Plotly is a popular charting library with built-in zoom, pan and maps (the LA Crime Map uses it). It isn't built into malloyyo, so the project needs the plotly.js-dist-min package—you don't need to install it yourself; your AI assistant will install it for you automatically (running npm install plotly.js-dist-min behind the scenes).
+
+This adds package.json and a node_modules/ folder (keep node_modules/ out of Git with .gitignore). malloyyo dashboard bundle then packs Plotly into your site.
+
+import React, { useEffect, useRef } from "react";
+import Plotly from "plotly.js-dist-min";
+import { Controls, useQuery } from "@malloyyo/dashboard";
+
+export default function Dashboard({ dashboard, givens }) {
+  const { rows } = useQuery({ query: "late_by_airline", givens });
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!rows || !ref.current) return;
+    Plotly.react(ref.current, [{
+      type: "bar", orientation: "h",
+      y: rows.map((r) => r.airline),
+      x: rows.map((r) => r.pct_late),
+      customdata: rows.map((r) => [r.flight_count, r.vs_average]),
+      hovertemplate: "<b>%{y}</b><br>%{x:.1%} late<br>%{customdata[0]:,} flights · %{customdata[1]:+.1%} vs. all airlines<extra></extra>",
+    }], { xaxis: { tickformat: ".0%" }, yaxis: { autorange: "reversed" }, margin: { l: 120 } },
+    { displaylogo: false, responsive: true });
+  }, [rows]);
+  return (
+    <div style={{ padding: 24 }}>
+      <h1>{dashboard.title}</h1>
+      <Controls />
+      <div ref={ref} style={{ height: 420 }} />
+    </div>
+  );
+}
+⚠️ If malloyyo dashboard bundle fails with Could not resolve "plotly.js-dist-min", just tell your AI assistant to install plotly.js-dist-min into the project and make sure node_modules/ is in .gitignore.
+
+A prompt to start from
+Using my improved model, build my key evaluation view [name] three times: dashboards/[name]_vega with <VegaChart>, dashboards/[name]_react with plain React and useQuery, and dashboards/[name]_plotly with Plotly (install plotly.js-dist-min into the project automatically if it isn't already installed, and make sure node_modules/ is in .gitignore). Same query and menus in all three. Use neutral gray bars with one accent color, action titles, and tooltips showing the benchmark gap and sample size n. Read yo_help for dashboards/custom-components and dashboards/vega-charts first. Run malloyyo lint after each one, then preview with malloyyo dashboard dev so I can compare them side by side.
+
+Make the mouse-over useful
+A tooltip that repeats the number already on the axis wastes the space. Ask: when someone points at this mark, what do they want to know next? Some ideas:
+
+context: the share of the total, or the rank ("3rd of 18 airlines")
+comparison: above or below the average or baseline ("+4.2 points vs. Model A")
+size: how many rows are behind the number, so people don't trust a rate built on 12 flights
+meaning: a short label in plain English instead of a code
+what to do next: "Click to filter the dashboard to this airline"
+Calculate the extra numbers in Malloy (as vs_average is above), then show them in the tooltip. For each of your three versions, try at least two different tooltip designs, and keep the one that's most useful.
+
+Compare
+Fill in this table in your reflection:
+
+Vega-Lite	React	Plotly
+How long did it take to get right?			
+How does it look?			
+How good is the mouse-over?			
+What would make you choose it?			
+Keep all three in your repository. Choose the best layer (or mix of layers—e.g., React KPIs + Vega-Lite or Plotly charts) for your main dashboard.
+
+Step 6: Get feedback from two people who care
+Find two people who care the most about this data: people who'd actually use the dashboard to make a decision. If your data is about restaurants, that's someone who runs a restaurant or eats out a lot; if it's about housing, someone shopping for a home. Classmates are fine only if they really care about your topic.
+
+Run an A/B test. Show each person two versions that try to do the same job, for example your Vega-Lite and Plotly versions, or two different layouts or tooltip designs. Then:
+
+Run the 5-second test (Chapter 24): show the main dashboard for 5 seconds, hide it, and ask what stood out.
+Give them a decision task before they click around: "Based on this dashboard, which model/policy would you choose for [scenario], and what number convinced you?" Watch, and don't help. Where did they get stuck?
+Ask which version is better, and why. Get them to point at the screen.
+Ask:
+What's the first thing you'd want to know from this data? Can you find it here?
+What did you expect to happen when you pointed at, or clicked, something?
+Which menu did you use most? Which did you ignore?
+Is any word or number confusing?
+What's missing?
+Write it down right away: their answers, and what you saw them do.
+Then improve your dashboard based on what you learned, and push the new version.
+
+Step 7: Write your Decision Brief and Reflection
+Write 650–1,000 words total. Put it in your repository as REFLECTION.md (or split into DECISION_BRIEF.md + REFLECTION.md), and paste it into Canvas. Use these two parts and headings:
+
+Part 1: Executive Decision Brief (350–500 words)
+Business Context & Analytical Models Compared. Who is the decision-maker, what decision are they making, and what are Model A (baseline) and Model B?
+Performance Metrics Chosen & Why. Which performance metrics evaluate your models, how are they defined in your Malloy semantic model, and why do they fit this business context better than at least one weaker or misleading metric you rejected?
+Model Evaluation Results. Compare Model A vs. Model B using specific numbers from your dashboard—both overall and across at least one key segment (where does the winning model outperform, and where does it still struggle?).
+Strategic Business Recommendation. State a clear, actionable recommendation supported by quantitative evidence from your dashboard, including expected impact, key trade-offs or limitations, and what metric you would monitor after rollout.
+Part 2: Technical & Design Reflection (300–500 words)
+Before and after the semantic model. Which definitions did you add to stop the AI guessing? Describe one question where the AI gave a different answer before and after.
+Vega-Lite vs. React vs. Plotly. Your comparison table, and which layer(s) you picked for your main dashboard.
+Dashboard design & A/B feedback. Which version won for each person, what you changed because of their feedback (name people by role, e.g., "my roommate, who manages a coffee shop", not by name), and one design improvement you made on your own using Chapter 24.
+What to turn in
+On Canvas:
+
+the link to your GitHub repository
+the link to your live dashboard (https://….github.io/…)
+model_before.malloy, your model from the start of this assignment (upload the file)
+your improved model file (upload the file)
+your Decision Brief & Reflection, pasted into the text box
+Your repository must contain:
+
+model_before.malloy and your improved semantic model, with access modifiers, ##", #" and #(agent) documentation, and ≥ 3 model performance metrics
+an index.malloy that exports only the sources people should use
+your main Model Evaluation Dashboard + three versions of one key view (Vega-Lite, React and Plotly), each with a useful mouse-over
+docs/, built by malloyyo dashboard bundle, and live on GitHub Pages
+.gitignore with node_modules/
+README.md (from last week, updated) and REFLECTION.md (including the Executive Decision Brief)
+malloyyo lint passes
+Grading (100 points)
+Part	What earns full credit	Points
+Analytical model & performance metrics	Compares ≥ 2 predictive or prescriptive models (or baseline vs. model); chooses appropriate business performance metrics and justifies them (including rejecting a weaker metric); metrics are accurately encoded in Malloy	25
+Strategic recommendation & quantitative evidence	Executive Decision Brief interprets model outputs (overall + segment breakdown), translates them into a concrete strategic recommendation backed by dashboard numbers, and addresses trade-offs/limitations	20
+Semantic model authority	model_before.malloy and improved model turned in; access modifiers hide raw columns; ##", #" and #(agent) docs; before/after AI test documented	15
+Dashboard design & three layers	Follows Chapter 24 design principles (hierarchy, benchmarks + n, action titles, restrained color, useful tooltips); Vega-Lite, React and Plotly versions of the key view all work, with comparison table	20
+Published	Public repo pushed with the GitHub CLI; live on GitHub Pages; works in a private window	10
+Feedback & iteration	Decision-focused A/B test + 5-second test with two people who care about the data; notes; concrete changes pushed	10
