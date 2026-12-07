@@ -26,48 +26,23 @@ The improved model still doens't do a great job of showing the spread of crash s
 ### Strategic Business Recommendation
 
 **What is your clear, actionable recommendation, and what quantitative evidence from your dashboard supports it?**
-
+This is a rather obvious, not realistic outcome, but the dashboard clearly shows that an increase in travel speed correlates with an increase in death above 80 mph. Since the maximum speed limit is already 80 mph, the reccomendation is to keep that speed limit, and find ways to encourage drivers to stay below it.
 
 **What is the expected impact?**
-
+Minimal impact, since this is what is already happening.
 
 **What are the key trade-offs or limitations?**
-
+Inability to control driver behavior is a limitation.
 
 **What metric would you monitor after rollout?**
-
+Number of vehicles travelling over 80 mph.
 
 ## Part 2: Technical & Design Reflection
 
 ### Before and after the semantic model
 
 **Which definitions did you add to stop the AI guessing?**
-
+Definitions on what "significant speeding" meant.
 
 **Describe one question where the AI gave a different answer before and after.**
-
-
-### Vega-Lite vs. React vs. Plotly
-
-**Comparison table:**
-
-| | Vega-Lite | React | Plotly |
-|---|---|---|---|
-| How long did it take to get right? | | | |
-| How does it look? | | | |
-| How good is the mouse-over? | | | |
-| What would make you choose it? | | | |
-
-**Which layer(s) did you pick for your main dashboard?**
-
-
-### Dashboard design & A/B feedback
-
-**Which version won for each person? (Name people by role, not by name.)**
-
-
-**What did you change because of their feedback?**
-
-
-**What is one design improvement you made on your own using Chapter 24?**
-
+Number of people speeding -- beforehand, the AI assumed anyone over the speed limit was speeding, after, it only counted people going more than 5 mph over (since many vehciles regularly travel within +5mph of the speed limit, and those crashes may not be speed related)
