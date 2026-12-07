@@ -1,0 +1,278 @@
+>>>malloy
+
+##! experimental.givens
+##! experimental.access_modifiers
+##" 2024 US crashes involving at least one death, with one row per vehicle: speeds, speed limits, occupants, vehicle makes, states and deaths, for finding which vehicles and driver behaviors to investigate for safety.
+
+#" Raw 2024 vehicle crash table with every original column; query the crashes source instead.
+source: crashes_table is duckdb.table('https://huggingface.co/datasets/blainegatkins/2024CarCrashes/resolve/main/vehicle-24.parquet')
+
+#" 2024 US vehicle crashes, one row per vehicle involved; answers where, when and in what vehicles crashes happen.
+#(agent) One row is one VEHICLE involved in a crash, not one crash: a crash with two vehicles has two rows, so total counts vehicles. Every row comes from a crash with at least one death (DEATHS > 0), so there are no non-fatal crashes to compare against.
+#(agent) Speeds: always use clean_TRAV_SP or avg_speed, never the raw speed column (codes above 990 mean unknown and become null). Posted limits of 97 or more are codes for unknown, so speeding measures exclude them.
+#(agent) Significant speeding means travelling more than 5 mph over the posted limit. Prefer pct_significant_speeding for the share of speeding vehicles that did this, and avg_crash_speed_of_significant_speeding for their average speed.
+#(agent) Occupants: use clean_NUMOCCS or avg_occupants; an occupant count of 99 means unknown and becomes null. Rows with invalid times (hour 24 or more, minute 60 or more) are already removed.
+#(agent) Deaths: prefer avg_deaths_per_crash and avg_deaths_per_fatal_crash over summing the raw DEATHS column yourself.
+source: crashes is crashes_table include {
+    // Raw columns are internal: only my own definitions use them. State and make are
+    // the exceptions because the dashboard menus and views group by them directly.
+    internal: *
+    public: STATENAME, VPICMAKENAME
+} extend {
+    where: `HOUR` < 24 and `MINUTE` < 60 //this gets rid of rows with invalid times
+    #" Number of occupants in the vehicle as recorded, where 99 means unknown (see clean_NUMOCCS).
+    public dimension: num_occupants is NUMOCCS
+    #" Number of vehicle rows (vehicles involved in crashes); not the number of distinct crashes.
+    # label="Vehicles in crashes"
+    public measure: total is count()
+    #" Crash date and time in 2024, built from the month, day, hour and minute columns.
+    public dimension: date_time is concat('2024-', `MONTH`::string, '-', `DAY`::string, ' ',`HOUR`::string, ':', `MINUTE`::string, ':00')::timestamp
+    #" Vehicle identification number, with placeholder codes (all 9s, 8s or 0s) treated as missing.
+    public dimension: clean_VIN is pick null when VIN = '999999999999' | '888888888888' | '888888888888' | '000000000000' | '1E+12' | '8.88889E+11' else VIN where: clean_VIN is not null
+    #" Occupants in the vehicle, with the unknown code 99 set to null.
+    public dimension: clean_NUMOCCS is nullif(num_occupants,99)
+    #" Travel speed in mph at the time of the crash, with unknown codes above 990 set to null.
+    public dimension: clean_TRAV_SP is pick null when TRAV_SP > 990 else TRAV_SP
+    #" Average travel speed in mph over vehicles with a known speed.
+    # label="Avg travel speed (mph)" number="0.0"
+    public measure: avg_speed is clean_TRAV_SP.avg()
+    #" Number of vehicles whose travel speed is known.
+    # label="Vehicles with a known speed"
+    public measure: known_speed_count is count() { where: clean_TRAV_SP is not null }
+    #" Sum of known occupants divided by all vehicle rows, so vehicles with unknown occupants count as zero.
+    public measure: avg_occ_per_crash is clean_NUMOCCS.sum() / total
+    #" Highest posted speed limit in mph, ignoring codes of 97 or more.
+    # label="Highest posted speed limit"
+    public measure: max_speed_lim is VSPD_LIM.max() where: VSPD_LIM<97
+    #" True when the occupant count is known (not the code 99).
+    public dimension: is_known_occ_count is num_occupants!=99
+    #" Day of the week of the crash as a number, 1 = Sunday through 7 = Saturday.
+    public dimension: weekday is day_of_week(date_time)
+    #" Day of the week of the crash as a name (Sunday to Saturday).
+    public dimension: weekday_name is
+        pick 'Sunday' when weekday = 1
+        pick 'Monday' when weekday = 2
+        pick 'Tuesday' when weekday = 3
+        pick 'Wednesday' when weekday = 4
+        pick 'Thursday' when weekday = 5
+        pick 'Friday' when weekday = 6
+        else 'Saturday'
+    #" Day of the year of the crash, 1 to 366.
+    public dimension: yearday is day_of_year(date_time)
+    #" Month of the crash as a number, 1 to 12.
+    public dimension: monthNum is month(date_time)
+    #" Average number of occupants per vehicle, over vehicles with a known occupant count.
+    # label="Avg occupants per vehicle" number="0.00"
+    public measure: avg_occupants is clean_NUMOCCS.avg()
+    
+    // y.independent uses an independent scale when this view is nested, so that one high outlier doesn't squash the rest
+    #" Average occupants per vehicle for each day of the week.
+    # line_chart { x=weekday y=avg_occupants y.independent }
+    view: avg_occupants_per_weekday is {
+        group_by: 
+            weekday
+        aggregate: avg_occupants
+        order_by: weekday
+    }
+
+    #" Number of vehicles in crashes for each month and state.
+    # line_chart
+    view: state_seasonal_crashes is {
+        group_by: 
+            date_time.month
+            STATENAME
+        aggregate: total
+        limit:70000
+    }
+
+    #" Each vehicle make's share of all vehicle rows.
+    # bar_chart
+    view: make_crash_percentage is {
+    group_by: VPICMAKENAME
+    # percent
+    aggregate: percent_of_crashes is (total / all(total))
+    }
+
+    #" Average travel speed in mph, rounded, for each vehicle make, over vehicles with a known speed.
+    view: avg_speed_per_make is {
+        where: TRAV_SP < 990
+        group_by: VPICMAKENAME
+        aggregate: avg_speed is round(TRAV_SP.avg())
+        //order_by: avg_speed asc
+    }
+
+    #" Number of vehicles in crashes for each state.
+    # bar_chart
+    view: crashes_per_state is {
+        group_by: STATENAME
+        aggregate: total
+    }
+
+    // ---- Dashboard views: one per question the dashboard answers ----
+
+    // Q1: Which states and vehicle makes show up in the most crashes?
+    #" The 15 states with the most vehicles in crashes.
+    # bar_chart { x=STATENAME y=total }
+    view: top_states is crashes_per_state + {
+        order_by: total desc
+        limit: 15
+    }
+
+    #" The 15 vehicle makes with the largest share of vehicle rows.
+    # bar_chart { x=VPICMAKENAME y=percent_of_crashes }
+    view: top_makes is make_crash_percentage + {
+        order_by: percent_of_crashes desc
+        limit: 15
+    }
+
+    // Q2: How do crashes change across the year, and which weekdays drive it?
+    #" Number of vehicles in crashes for each month, split by day of the week.
+    # line_chart { x=crash_month y=total series=weekday_name }
+    view: crashes_by_month_and_weekday is {
+        group_by:
+            crash_month is date_time.month
+            weekday_name
+        aggregate: total
+        order_by: crash_month
+    }
+
+    // Q3: Do speed and occupancy differ by vehicle make or by weekday?
+    #" Average travel speed and vehicle count for the 15 makes with the most vehicles.
+    # bar_chart { x=VPICMAKENAME y=avg_speed }
+    view: speed_by_top_makes is avg_speed_per_make + {
+        aggregate: total
+        order_by: total desc
+        limit: 15
+    }
+
+
+
+    //NEW MEASURES AND DIMENSIONS, BASED ON Q2B
+    #" Vehicles with a known speed travelling more than 5 mph over a known posted limit.
+    public measure: speeding_over_5 is count() {
+        where: clean_TRAV_SP is not null
+            and VSPD_LIM < 97
+            and clean_TRAV_SP > VSPD_LIM + 5
+    }
+
+    #" Vehicles with a known speed travelling any amount over a known posted limit.
+    public measure: speeding_total is count() {
+        where: clean_TRAV_SP is not null
+            and VSPD_LIM < 97
+            and clean_TRAV_SP > VSPD_LIM
+    }
+
+    //What percentage of crashes involving speeding had significant speeding (>5mph over)?
+    #" Share of speeding vehicles (any amount over the limit) that were more than 5 mph over.
+    public measure: pct_significant_speeding is speeding_over_5/speeding_total
+    #" Share of vehicles with a known speed that were more than 5 mph over the posted limit.
+    public measure: pct_crashes_with_significant_speeding is speeding_over_5/known_speed_count
+
+    //What is the average crash speed of only those who were going more than 5mph over?
+    #" Average travel speed in mph of vehicles more than 5 mph over the posted limit.
+    public measure: avg_crash_speed_of_significant_speeding is avg_speed{
+        where: clean_TRAV_SP >VSPD_LIM + 5
+    }
+
+    // Avg crash speed overall vs. significant speeders, grouped into 10-mph posted-limit buckets
+    #" Average travel speed overall vs. for vehicles more than 5 mph over the limit, by posted limit in 10-mph groups (30 means limits of 30 to 39).
+    # bar_chart { y=['avg_speed','avg_crash_speed_of_significant_speeding'] }
+    view: speed_vs_significant_speeding_by_limit is {
+        where: VSPD_LIM < 97
+        group_by: speed_limit_group is floor(VSPD_LIM / 10) * 10
+        aggregate:
+            avg_speed
+            avg_crash_speed_of_significant_speeding
+        order_by: speed_limit_group
+    }
+
+    //What is the average number of deaths overall vs average of the fatal crashes?
+    #" Total deaths divided by the number of vehicle rows.
+    public measure: avg_deaths_per_crash is DEATHS.sum()/count()
+    #" Number of vehicle rows with at least one death (DEATHS above 0).
+    public measure: total_fatal_crashes is total where: DEATHS>0
+    #" Total deaths divided by the number of rows with at least one death.
+    public measure: avg_deaths_per_fatal_crash is DEATHS.sum()/total_fatal_crashes
+
+    //How does travel speed compare to the average number of deaths in the crash?
+    #" Average deaths per vehicle at each travel speed, with the number of vehicles at that speed.
+    # scatter_chart
+    view: deaths_per_vehicle_by_speed is {
+        where: clean_TRAV_SP is not null
+        group_by: clean_TRAV_SP
+        aggregate:
+            deaths_per_vehicle is DEATHS.avg()
+            total
+        limit: 100000
+    }
+
+    //What is the average number of occupants involved in a crash per weekday? (answered in a different view)
+
+    //What makes have the highest associated number of deaths?
+    #" The 10 vehicle makes with the most total deaths, next to their vehicle count.
+    # bar_chart { x=VPICMAKENAME y=['total_deaths','total'] }
+    view: top_makes_by_deaths is {
+        group_by: VPICMAKENAME
+        aggregate:
+            total_deaths is DEATHS.sum()
+            total
+        order_by: total_deaths desc
+        limit: 10
+    }
+
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard menus (givens). Each given becomes a control on the dashboard.
+// f'' means "no filter", so the dashboard starts out showing all the data.
+// ---------------------------------------------------------------------------
+given:
+  # label="State" control=select suggest { query=state_suggest dimension=STATENAME }
+  STATE :: filter<string> is f''
+
+  # label="Vehicle make" control=multiselect suggest { query=make_suggest dimension=VPICMAKENAME }
+  MAKES :: filter<string> is f''
+
+  # label="Day of week" control=multiselect suggest { query=day_suggest dimension=weekday_name }
+  DAY_NAMES :: filter<string> is f''
+
+  # label="Number of occupants" range_min=0 range_max=56
+  OCC_RANGE :: filter<number> is f''
+
+  # label="Crash date"
+  DATE_RANGE :: filter<timestamp> is f''
+
+// Each suggest query returns the menu's options in its FIRST column. They also
+// use the OTHER menus' givens (never their own), so picking a state narrows
+// the make list, and so on.
+query: state_suggest is crashes -> {
+  where:
+    VPICMAKENAME ~ $MAKES,
+    weekday_name ~ $DAY_NAMES
+  group_by: STATENAME
+  aggregate: total
+  order_by: STATENAME
+}
+
+query: make_suggest is crashes -> {
+  where:
+    STATENAME ~ $STATE,
+    weekday_name ~ $DAY_NAMES
+  group_by: VPICMAKENAME
+  aggregate: total
+  order_by: total desc
+}
+
+query: day_suggest is crashes -> {
+  where:
+    STATENAME ~ $STATE,
+    VPICMAKENAME ~ $MAKES
+  group_by: weekday_name, weekday
+  order_by: weekday
+}
+>>>malloy
+
+run: crashes -> speed_vs_significant_speeding_by_limit
+>>>malloy
+
+run: crashes -> top_makes_by_deaths

@@ -1,0 +1,155 @@
+##! experimental.givens
+
+#" 2024 US vehicle crashes, one row per vehicle involved; answers where, when and in what vehicles crashes happen.
+source: crashes is duckdb.table('https://huggingface.co/datasets/blainegatkins/2024CarCrashes/resolve/main/vehicle-24.parquet') extend {
+    where: `HOUR` < 24 and `MINUTE` < 60 //this gets rid of rows with invalid times
+    rename: num_occupants is NUMOCCS
+    # label="Vehicles in crashes"
+    measure: total is count()
+    dimension: date_time is concat('2024-', `MONTH`::string, '-', `DAY`::string, ' ',`HOUR`::string, ':', `MINUTE`::string, ':00')::timestamp
+    dimension: clean_VIN is pick null when VIN = '999999999999' | '888888888888' | '888888888888' | '000000000000' | '1E+12' | '8.88889E+11' else VIN where: clean_VIN is not null
+    dimension: clean_NUMOCCS is nullif(num_occupants,99)
+    dimension: clean_TRAV_SP is pick null when TRAV_SP > 990 else TRAV_SP
+    # label="Avg travel speed (mph)" number="0.0"
+    measure: avg_speed is clean_TRAV_SP.avg()
+    # label="Vehicles with a known speed"
+    measure: known_speed_count is count() { where: clean_TRAV_SP is not null }
+    measure: avg_occ_per_crash is clean_NUMOCCS.sum() / total
+    # label="Highest posted speed limit"
+    measure: max_speed_lim is VSPD_LIM.max() where: VSPD_LIM<97
+    dimension: is_known_occ_count is num_occupants!=99
+    dimension: weekday is day_of_week(date_time)
+    dimension: weekday_name is
+        pick 'Sunday' when weekday = 1
+        pick 'Monday' when weekday = 2
+        pick 'Tuesday' when weekday = 3
+        pick 'Wednesday' when weekday = 4
+        pick 'Thursday' when weekday = 5
+        pick 'Friday' when weekday = 6
+        else 'Saturday'
+    dimension: yearday is day_of_year(date_time)
+    dimension: monthNum is month(date_time)
+    # label="Avg occupants per vehicle" number="0.00"
+    measure: avg_occupants is clean_NUMOCCS.avg()
+    
+    // y.independent uses an independent scale when this view is nested, so that one high outlier doesn't squash the rest
+    # line_chart { x=weekday y=avg_occupants y.independent }
+    view: avg_occupants_per_weekday is {
+        group_by: 
+            weekday
+        aggregate: avg_occupants
+        order_by: weekday
+    }
+
+    # line_chart
+    view: state_seasonal_crashes is {
+        group_by: 
+            date_time.month
+            STATENAME
+        aggregate: total
+        limit:70000
+    }
+
+    # bar_chart
+    view: make_crash_percentage is {
+    group_by: VPICMAKENAME
+    # percent
+    aggregate: percent_of_crashes is (total / all(total))
+    }
+
+    view: avg_speed_per_make is {
+        where: TRAV_SP < 990
+        group_by: VPICMAKENAME
+        aggregate: avg_speed is round(TRAV_SP.avg())
+        //order_by: avg_speed asc
+    }
+
+    # bar_chart
+    view: crashes_per_state is {
+        group_by: STATENAME
+        aggregate: total
+    }
+
+    // ---- Dashboard views: one per question the dashboard answers ----
+
+    // Q1: Which states and vehicle makes show up in the most crashes?
+    # bar_chart { x=STATENAME y=total }
+    view: top_states is crashes_per_state + {
+        order_by: total desc
+        limit: 15
+    }
+
+    # bar_chart { x=VPICMAKENAME y=percent_of_crashes }
+    view: top_makes is make_crash_percentage + {
+        order_by: percent_of_crashes desc
+        limit: 15
+    }
+
+    // Q2: How do crashes change across the year, and which weekdays drive it?
+    # line_chart { x=crash_month y=total series=weekday_name }
+    view: crashes_by_month_and_weekday is {
+        group_by:
+            crash_month is date_time.month
+            weekday_name
+        aggregate: total
+        order_by: crash_month
+    }
+
+    // Q3: Do speed and occupancy differ by vehicle make or by weekday?
+    # bar_chart { x=VPICMAKENAME y=avg_speed }
+    view: speed_by_top_makes is avg_speed_per_make + {
+        aggregate: total
+        order_by: total desc
+        limit: 15
+    }
+    
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard menus (givens). Each given becomes a control on the dashboard.
+// f'' means "no filter", so the dashboard starts out showing all the data.
+// ---------------------------------------------------------------------------
+given:
+  # label="State" control=select suggest { query=state_suggest dimension=STATENAME }
+  STATE :: filter<string> is f''
+
+  # label="Vehicle make" control=multiselect suggest { query=make_suggest dimension=VPICMAKENAME }
+  MAKES :: filter<string> is f''
+
+  # label="Day of week" control=multiselect suggest { query=day_suggest dimension=weekday_name }
+  DAY_NAMES :: filter<string> is f''
+
+  # label="Number of occupants" range_min=0 range_max=56
+  OCC_RANGE :: filter<number> is f''
+
+  # label="Crash date"
+  DATE_RANGE :: filter<timestamp> is f''
+
+// Each suggest query returns the menu's options in its FIRST column. They also
+// use the OTHER menus' givens (never their own), so picking a state narrows
+// the make list, and so on.
+query: state_suggest is crashes -> {
+  where:
+    VPICMAKENAME ~ $MAKES,
+    weekday_name ~ $DAY_NAMES
+  group_by: STATENAME
+  aggregate: total
+  order_by: STATENAME
+}
+
+query: make_suggest is crashes -> {
+  where:
+    STATENAME ~ $STATE,
+    weekday_name ~ $DAY_NAMES
+  group_by: VPICMAKENAME
+  aggregate: total
+  order_by: total desc
+}
+
+query: day_suggest is crashes -> {
+  where:
+    STATENAME ~ $STATE,
+    VPICMAKENAME ~ $MAKES
+  group_by: weekday_name, weekday
+  order_by: weekday
+}

@@ -1,0 +1,35 @@
+##! experimental.givens
+// Bare import: brings the crashes source AND the filter givens into scope so the controls render.
+import "../working_file.malloy"
+
+#" 2024 US fatal-crash vehicles: where, when, how fast, and which makes are involved.
+# artifact { title="2024 Fatal Crash Vehicles" } dashboard { columns=6 }
+query: crash_overview is crashes -> {
+  where:
+    STATENAME ~ $STATE,
+    VPICMAKENAME ~ $MAKES,
+    weekday_name ~ $DAY_NAMES,
+    num_occupants ~ $OCC_RANGE,
+    date_time ~ $DATE_RANGE
+
+  # colspan=2
+  aggregate: total, pct_significant_speeding, avg_deaths_per_crash
+
+  # colspan=3
+  nest: top_states
+  # colspan=3
+  nest: top_makes
+
+  # colspan=3
+  nest: crashes_by_month_and_weekday
+  # colspan=3
+  nest: avg_occupants_per_weekday
+
+  # colspan=3
+  nest: speed_vs_significant_speeding_by_limit
+  # colspan=3
+  nest: deaths_per_vehicle_by_speed
+
+  # colspan=6
+  nest: top_makes_by_deaths
+}
